@@ -33,6 +33,9 @@ $Gateway = "192.168.0.1";
 // Admin password
 $Password = "";
 
+// Cookie file for session handling
+$CookieFile = tempnam(sys_get_temp_dir(), 'zte_cookie_');
+
 /*********************
  *    Configs End    *
  *********************/
@@ -61,6 +64,20 @@ $Password = "";
 
 function http(string $url, string $method, array|string $fields = array(), array $header = array(), bool $useForm = false): array
 {
+	global $CookieFile;
+	
+	// Add default headers including CSRF token and User-Agent
+	$defaultHeaders = [
+		"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+		"Content-Type: application/json",
+		"Accept: application/json, text/javascript, */*; q=0.01",
+		"X-Requested-With: XMLHttpRequest",
+		"Referer: http://192.168.0.1/"
+	];
+	
+	// Merge default headers with custom headers
+	$header = array_merge($defaultHeaders, $header);
+	
 	if ($useForm) {
 		$fields = http_build_query($fields);
 	} else {
@@ -74,21 +91,35 @@ function http(string $url, string $method, array|string $fields = array(), array
 		CURLOPT_SSL_VERIFYPEER => false,
 		CURLOPT_SSL_VERIFYHOST => false,
 		CURLOPT_MAXREDIRS => 10,
-		CURLOPT_CONNECTTIMEOUT => 2,
-		CURLOPT_TIMEOUT => 6,
+		CURLOPT_CONNECTTIMEOUT => 10,
+		CURLOPT_TIMEOUT => 15,
 		CURLOPT_CUSTOMREQUEST => $method,
 		CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		CURLOPT_POST => $method == "POST",
 		CURLOPT_POSTFIELDS => $fields,
-		CURLOPT_HTTPHEADER => $header
+		CURLOPT_HTTPHEADER => $header,
+		// Enable cookie handling
+		CURLOPT_COOKIEJAR => $CookieFile,
+		CURLOPT_COOKIEFILE => $CookieFile,
+		CURLOPT_FOLLOWLOCATION => true
     ));
+
+    echo "[DEBUG] Request URL: $url\n";
+    echo "[DEBUG] Request Method: $method\n";
+    echo "[DEBUG] Request Headers: " . implode(", ", $header) . "\n";
+    echo "[DEBUG] Request Body: $fields\n";
 
     $response = curl_exec($curl);
     $info = curl_getinfo($curl);
     $info["errno"] = curl_errno($curl);
     $info["error"] = curl_error($curl);
-    $info["request"] = json_encode($fields);
+    $info["request"] = $fields;
     $info["response"] = $response;
+    
+    echo "[DEBUG] Response Code: " . $info["http_code"] . "\n";
+    echo "[DEBUG] Response Body: " . $response . "\n";
+    echo "[DEBUG] Curl Error: " . $info["error"] . " (Error No: " . $info["errno"] . ")\n";
+    
     curl_close($curl);
     return $info;
 }
@@ -107,11 +138,27 @@ function http(string $url, string $method, array|string $fields = array(), array
 
 function postApi(string $_api, array $data = array(), array $header = array(), bool $useForm = false): array|false
 {
+    echo "[DEBUG] Calling postApi with URL: $_api\n";
     $response = http($_api, "POST", $data, $header, $useForm);
+    
     if ($response["http_code"] != 200) {
+        echo "[DEBUG] postApi failed: HTTP code " . $response["http_code"] . "\n";
+        // Try to handle 302 redirects or other common errors
+        if ($response["http_code"] == 302 || $response["http_code"] == 301) {
+            echo "[DEBUG] Redirect detected, trying again...\n";
+            // Try again with follow location already enabled
+            $response = http($_api, "POST", $data, $header, $useForm);
+        }
         return false;
     }
-    return json_decode($response["response"], true);
+    
+    $json_response = json_decode($response["response"], true);
+    if (json_last_error() !== JSON_ERROR_NONE) {
+        echo "[DEBUG] JSON decode error: " . json_last_error_msg() . "\n";
+        echo "[DEBUG] Raw response: " . $response["response"] . "\n";
+    }
+    
+    return $json_response;
 }
 
 /***********************
@@ -121,6 +168,10 @@ function postApi(string $_api, array $data = array(), array $header = array(), b
 /********************
  *    Main Logic    *
  ********************/
+
+// First, try to get the session cookies by making a GET request to the main page
+echo "[DEBUG] Initializing session by visiting main page...\n";
+http("http://" . $Gateway . "/", "GET");
 
 $sault = postApi("http://" . $Gateway . "/ubus/?t=" . floor(microtime(true) * 1000), array(
 	array(
@@ -185,3 +236,8 @@ var_dump(postApi("http://" . $Gateway . "/ubus/?t=" . floor(microtime(true) * 10
 		)
 	)
 )));
+
+// Clean up cookie file
+if (file_exists($CookieFile)) {
+    unlink($CookieFile);
+}
